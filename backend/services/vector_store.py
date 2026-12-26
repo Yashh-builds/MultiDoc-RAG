@@ -6,21 +6,13 @@ from sentence_transformers import SentenceTransformer, CrossEncoder
 from backend.config import EMBEDDING_MODEL, CHROMA_DB_PATH
 
 
-# Lazy-loaded models
-embedding_model = None
+# Load embedding model
+embedding_model = SentenceTransformer(EMBEDDING_MODEL)
+
+# Load reranker only when required
 reranker = None
 
 RERANKER_MODEL = "cross-encoder/ms-marco-MiniLM-L-6-v2"
-
-
-def get_embedding_model():
-    global embedding_model
-
-    if embedding_model is None:
-        print("Loading embedding model...")
-        embedding_model = SentenceTransformer(EMBEDDING_MODEL)
-
-    return embedding_model
 
 
 def get_reranker():
@@ -51,9 +43,7 @@ def index_chunks(chunks):
     texts = [chunk["text"] for chunk in chunks]
     metadatas = [chunk["metadata"] for chunk in chunks]
 
-    model = get_embedding_model()
-
-    embeddings = model.encode(
+    embeddings = embedding_model.encode(
         texts,
         show_progress_bar=True
     ).tolist()
@@ -87,8 +77,7 @@ def search_chunks(query, top_k=5):
             "distances": [[]]
         }
 
-    model = get_embedding_model()
-    query_embedding = model.encode([query]).tolist()
+    query_embedding = embedding_model.encode([query]).tolist()
 
     return collection.query(
         query_embeddings=query_embedding,
@@ -115,7 +104,10 @@ def search_chunks_by_document(
     top_k_per_document=8,
     final_top_k=10
 ):
-    """Retrieve candidates and rerank them using a Cross-Encoder."""
+    """
+    Retrieve candidates from each document and rerank them
+    using a Cross-Encoder.
+    """
 
     if not query or not query.strip():
         return []
@@ -125,6 +117,7 @@ def search_chunks_by_document(
     if not all_data["metadatas"]:
         return []
 
+    # Identify indexed documents
     sources = {
         metadata.get("source")
         for metadata in all_data["metadatas"]
@@ -134,11 +127,11 @@ def search_chunks_by_document(
     if not sources:
         return []
 
-    model = get_embedding_model()
-    query_embedding = model.encode([query]).tolist()
+    query_embedding = embedding_model.encode([query]).tolist()
 
     candidates = []
 
+    # Retrieve candidates separately from every document
     for source in sources:
 
         document_count = sum(
@@ -167,25 +160,26 @@ def search_chunks_by_document(
     if not candidates:
         return []
 
-    rerank_model = get_reranker()
+    # Rerank candidates based on question-document relevance
+    model = get_reranker()
 
     pairs = [
         [query, candidate["text"]]
         for candidate in candidates
     ]
 
-    scores = rerank_model.predict(pairs)
+    scores = model.predict(pairs)
 
     for candidate, score in zip(candidates, scores):
         candidate["rerank_score"] = float(score)
 
+    # Higher Cross-Encoder score means better relevance
     candidates.sort(
         key=lambda item: item["rerank_score"],
         reverse=True
     )
 
     return candidates[:final_top_k]
-
 
 def list_documents():
     """Return uploaded documents and their indexed chunk counts."""
@@ -221,6 +215,7 @@ def delete_document(document_id):
         include=["metadatas"]
     )
 
+    # Support older indexed documents without document_id metadata
     if not results["ids"]:
         results = collection.get(
             where={"source": document_id},
@@ -231,6 +226,7 @@ def delete_document(document_id):
         return 0
 
     deleted_count = len(results["ids"])
+
     collection.delete(ids=results["ids"])
 
     return deleted_count
